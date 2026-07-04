@@ -105,6 +105,97 @@ app.post("/register", upload.single("profile_photo"), async (req, res) => {
 // =====================================
 // LOGIN
 // =====================================
+// ============================================================
+// Step 2: Backend changes — add/update in your server.js
+// ============================================================
+
+// ── 1) UPDATE existing /login route ────────────────────────
+// Add is_password_changed to the SELECT response so frontend
+// can decide where to redirect.
+//
+// FIND your existing /login route and REPLACE the `user:` object
+// inside res.json with this (just add the new field):
+
+
+app.post("/login", (req, res) => {
+  const { email, password } = req.body;
+  db.query("SELECT * FROM alumni_members WHERE email = ?", [email], async (err, result) => {
+    if (err) return res.status(500).json({ success: false, message: "Server Error" });
+    if (result.length === 0) return res.status(401).json({ success: false, message: "Email not found" });
+    const user = result[0];
+    let isMatch = false;
+    try { isMatch = await bcrypt.compare(password, user.password); } catch (e) { isMatch = false; }
+    if (!isMatch) return res.status(401).json({ success: false, message: "Invalid credentials" });
+    res.json({
+      success: true, message: "Login Successful ✅",
+      user: {
+        id: user.id,
+        full_name: user.full_name,
+        email: user.email,
+        profile_photo: user.profile_photo,
+        role: user.role || "user",
+        is_password_changed: user.is_password_changed,   // ← ADD THIS LINE
+      },
+      token: "123",
+    });
+  });
+});
+
+// ── 2) NEW ROUTE — Change Password ──────────────────────────
+// Add this as a brand new route in server.js (anywhere after
+// the MySQL connection is set up, e.g. near /login)
+
+app.post("/change-password", async (req, res) => {
+  const { email, current_password, new_password, confirm_password } = req.body;
+
+  // Basic validation
+  if (!email || !current_password || !new_password || !confirm_password) {
+    return res.status(400).json({ success: false, message: "All fields are required" });
+  }
+  if (new_password !== confirm_password) {
+    return res.status(400).json({ success: false, message: "New password and confirm password do not match" });
+  }
+  if (new_password.length < 6) {
+    return res.status(400).json({ success: false, message: "New password must be at least 6 characters" });
+  }
+  if (new_password === current_password) {
+    return res.status(400).json({ success: false, message: "New password must be different from current password" });
+  }
+
+  db.query("SELECT * FROM alumni_members WHERE email = ?", [email], async (err, result) => {
+    if (err) return res.status(500).json({ success: false, message: "Server Error" });
+    if (result.length === 0) return res.status(404).json({ success: false, message: "User not found" });
+
+    const user = result[0];
+
+    // Step 5: Validate current password
+    let isMatch = false;
+    try {
+      isMatch = await bcrypt.compare(current_password, user.password);
+    } catch (e) {
+      isMatch = false;
+    }
+    if (!isMatch) {
+      return res.status(401).json({ success: false, message: "Current password is incorrect" });
+    }
+
+    // Step 6: Hash and update new password, set is_password_changed = 1
+    try {
+      const hashedPassword = await bcrypt.hash(new_password, 10);
+      db.query(
+        "UPDATE alumni_members SET password = ?, is_password_changed = 1 WHERE email = ?",
+        [hashedPassword, email],
+        (err2) => {
+          if (err2) return res.status(500).json({ success: false, message: "Failed to update password" });
+          res.json({ success: true, message: "Password changed successfully ✅" });
+        }
+      );
+    } catch (e) {
+      res.status(500).json({ success: false, message: "Error hashing password" });
+    }
+  });
+});
+/*
 app.post("/login", (req, res) => {
   const { email, password } = req.body;
   db.query("SELECT * FROM alumni_members WHERE email = ?", [email], async (err, result) => {
@@ -127,7 +218,7 @@ app.post("/login", (req, res) => {
     });
   });
 });
-
+*/
 // =====================================
 // MEMBER ROUTES
 // =====================================
@@ -138,16 +229,41 @@ app.get("/member/:email", (req, res) => {
   });
 });
 
-app.put("/member/update/:email", (req, res) => {
-  const { full_name, mobile, city, country, designation, organisation } = req.body;
-  db.query(
-    "UPDATE alumni_members SET full_name=?, mobile=?, city=?, country=?, designation=?, organisation=? WHERE email=?",
-    [full_name, mobile, city, country, designation, organisation, req.params.email],
-    (err) => {
-      if (err) return res.status(500).json({ success: false, message: "Database Error" });
-      res.json({ success: true, message: "Profile Updated Successfully ✅" });
-    }
-  );
+app.put("/member/update/:email", upload.single("profile_photo"), (req, res) => {
+  const {
+    full_name, mobile, city, country, designation, organisation,
+    address, employment_type, years_of_experience, industry,
+    married, spouse_name, anniversary_date,
+  } = req.body;
+
+  // Pehle purani photo fetch karo
+  db.query("SELECT profile_photo FROM alumni_members WHERE email = ?", [req.params.email], (err, rows) => {
+    if (err) return res.status(500).json({ success: false });
+
+    const oldPhoto   = rows[0]?.profile_photo || null;
+    const newPhoto   = req.file ? req.file.filename : oldPhoto; // nai upload ho to purani rakho
+
+    db.query(
+      `UPDATE alumni_members SET
+        full_name=?, mobile=?, city=?, country=?,
+        designation=?, organisation=?, address=?,
+        employment_type=?, years_of_experience=?, industry=?,
+        married=?, spouse_name=?, anniversary_date=?,
+        profile_photo=?
+       WHERE email=?`,
+      [
+        full_name, mobile, city || null, country || null,
+        designation || null, organisation || null, address || null,
+        employment_type || null, years_of_experience || null, industry || null,
+        married || "NO", spouse_name || null, anniversary_date || null,
+        newPhoto, req.params.email,
+      ],
+      (err2) => {
+        if (err2) return res.status(500).json({ success: false, message: "Database Error" });
+        res.json({ success: true, message: "Profile Updated Successfully ✅" });
+      }
+    );
+  });
 });
 
 // =====================================
@@ -215,20 +331,32 @@ app.post("/forum/create", (req, res) => {
 });
 
 app.get("/forum/posts", (req, res) => {
+  const user_id = req.query.user_id || null;
+  const escapedId = user_id ? db.escape(user_id) : null;
+
   const sql = `
-    SELECT forum_posts.*, alumni_members.full_name, alumni_members.profile_photo,
-      alumni_members.programme, alumni_members.batch_year
+    SELECT 
+      forum_posts.*, 
+      alumni_members.full_name, 
+      alumni_members.profile_photo,
+      alumni_members.programme, 
+      alumni_members.batch_year,
+      ${escapedId
+        ? `(SELECT COUNT(*) FROM forum_likes fl WHERE fl.post_id = forum_posts.id AND fl.user_id = ${escapedId}) AS liked_by_user,
+           (SELECT COUNT(*) FROM forum_reports fr WHERE fr.post_id = forum_posts.id AND fr.reported_by = ${escapedId}) AS reported_by_user`
+        : `0 AS liked_by_user, 0 AS reported_by_user`
+      }
     FROM forum_posts
     JOIN alumni_members ON forum_posts.user_id = alumni_members.id
     WHERE forum_posts.status = 'ACTIVE'
     ORDER BY forum_posts.id DESC
   `;
+
   db.query(sql, (err, result) => {
     if (err) return res.status(500).json({ success: false });
     res.json({ success: true, data: result });
   });
 });
-
 app.post("/forum/like", (req, res) => {
   const { post_id, user_id } = req.body;
   db.query("SELECT * FROM forum_likes WHERE post_id=? AND user_id=?", [post_id, user_id], (err, result) => {
@@ -297,7 +425,6 @@ app.post("/forum/report", (req, res) => {
 // ── FORUM COUNT
 app.get("/forum/count/:userId", (req, res) => {
   const userId = req.params.userId;
-
   db.query(
     `SELECT seen_at FROM forum_user_seen WHERE user_id = ?`,
     [userId],
@@ -496,16 +623,26 @@ app.post("/admin/login", (req, res) => {
     if (!result || result.length === 0) return res.status(401).json({ success: false, message: "Invalid email" });
     const admin = result[0];
     if (password !== admin.password) return res.status(401).json({ success: false, message: "Invalid password" });
-    return res.json({ success: true, message: "Login success", token: "dummy-admin-token", admin: { id: admin.id, name: admin.name, email: admin.email, role: "admin" } });
+    return res.json({
+      success: true,
+      message: "Login success",
+      token: "dummy-admin-token",
+      admin: {
+        id: admin.id,
+        name: admin.name,
+        email: admin.email,
+        role: admin.role,  // ✅ यही fix है
+      },
+    });
   });
 });
 
 app.post("/admin/create-event", uploadEvent.single("cover_photo"), (req, res) => {
-  const { title, description, venue, event_date, event_time, capacity } = req.body;
+  const { title, description, venue, event_date, event_time, capacity,status } = req.body;
   const cover_photo = req.file ? `/uploads/events/${req.file.filename}` : null;
   db.query(
-    "INSERT INTO events (title, description, venue, event_date, event_time, capacity, cover_photo) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    [title, description, venue, event_date, event_time, capacity, cover_photo],
+    "INSERT INTO events (title, description, venue, event_date, event_time, capacity, cover_photo,status) VALUES (?, ?, ?, ?, ?, ?, ?,?)",
+    [title, description, venue, event_date, event_time, capacity, cover_photo,status],
     (err) => {
       if (err) return res.json({ success: false, message: "Database Error" });
       res.json({ success: true, message: "Event Created Successfully", token: "321" });
@@ -820,16 +957,57 @@ app.delete("/admin/member/:id", (req, res) => {
 });
 
 app.post("/admin/notifications/bulk", (req, res) => {
-  const { title, message, target } = req.body;
+
+  const { title, message, target, batch_year } = req.body;
+
   let sql = `SELECT id FROM alumni_members WHERE 1=1`;
-  if (target === "Approved Only") sql += ` AND approved = 1`;
-  if (target === "Pending Only") sql += ` AND approved = 0`;
-  db.query(sql, (err, members) => {
-    if (err) return res.status(500).json({ success: false });
-    members.forEach(m => sendNotification(m.id, title, message, "general"));
-    db.query(`INSERT INTO bulk_notifications (title, message, target, sent_count) VALUES (?, ?, ?, ?)`, [title, message, target, members.length]);
-    res.json({ success: true, sent_count: members.length });
+  let values = [];
+
+  if (target === "Approved Only") {
+    sql += ` AND approved = 1`;
+  }
+
+  if (target === "Batch Only") {
+    sql += ` AND batch_year = ?`;
+    values.push(batch_year);
+  }
+
+  db.query(sql, values, (err, members) => {
+
+    if (err) {
+      console.log(err);
+      return res.status(500).json({ success: false });
+    }
+
+    members.forEach((m) => {
+      sendNotification(
+        m.id,
+        title,
+        message,
+        "general"
+      );
+    });
+
+    db.query(
+      `INSERT INTO bulk_notifications
+      (title, message, target, batch_year, sent_count)
+      VALUES (?, ?, ?, ?, ?)`,
+      [
+        title,
+        message,
+        target,
+        batch_year || null,
+        members.length
+      ]
+    );
+
+    res.json({
+      success: true,
+      sent_count: members.length
+    });
+
   });
+
 });
 
 app.get("/admin/notifications/history", (req, res) => {
@@ -908,6 +1086,454 @@ app.get("/contributions/community", (req, res) => {
       data: result,
     });
   });
+});
+// =====================================
+// ADMIN MANAGEMENT ROUTES
+// Yeh routes server.js mein add karo
+// existing /admin/login ke neeche
+// =====================================
+
+// GET all admins
+app.get("/admin/admins", (req, res) => {
+  db.query(
+    `SELECT id, name, email, phone, role, last_login, created_at
+     FROM admins ORDER BY id DESC`,
+    (err, result) => {
+      if (err) return res.status(500).json({ success: false });
+      res.json({ success: true, data: result });
+    }
+  );
+});
+
+// POST create admin
+app.post("/admin/admins", async (req, res) => {
+  const { name, email, password, phone, role } = req.body;
+  if (!name || !email || !password)
+    return res.status(400).json({ success: false, message: "Name, email and password required" });
+
+  try {
+   
+    db.query(
+      `INSERT INTO admins (name, email, password, phone, role)
+       VALUES (?, ?, ?, ?, ?)`,
+      [name, email, password, phone || null, role || "admin"],
+      (err) => {
+        if (err) {
+          if (err.code === "ER_DUP_ENTRY")
+            return res.status(409).json({ success: false, message: "Email already exists" });
+          return res.status(500).json({ success: false, message: "Database Error" });
+        }
+        res.json({ success: true, message: "Admin created ✅" });
+      }
+    );
+  } catch {
+    res.status(500).json({ success: false, message: "Server Error" });
+  }
+});
+
+// PUT update admin
+app.put("/admin/admins/:id", async (req, res) => {
+  const { name, email, password, phone, role } = req.body;
+  try {
+    if (password && password.trim()) {
+    //  const hashed = await bcrypt.hash(password, 10);
+      db.query(
+        `UPDATE admins SET name=?, email=?, password=?, phone=?, role=? WHERE id=?`,
+        [name, email, password, phone || null, role, req.params.id],
+        (err) => {
+          if (err) return res.status(500).json({ success: false });
+          res.json({ success: true, message: "Admin updated ✅" });
+        }
+      );
+    } else {
+      db.query(
+        `UPDATE admins SET name=?, email=?, phone=?, role=? WHERE id=?`,
+        [name, email, phone || null, role, req.params.id],
+        (err) => {
+          if (err) return res.status(500).json({ success: false });
+          res.json({ success: true, message: "Admin updated ✅" });
+        }
+      );
+    }
+  } catch {
+    res.status(500).json({ success: false, message: "Server Error" });
+  }
+});
+
+// DELETE admin
+app.delete("/admin/admins/:id", (req, res) => {
+  db.query(`DELETE FROM admins WHERE id = ?`, [req.params.id], (err) => {
+    if (err) return res.status(500).json({ success: false });
+    res.json({ success: true, message: "Admin deleted" });
+  });
+});
+
+app.post("/admin/delete-request", (req, res) => {
+  const { requester_id } = req.body;
+  // Pehle check karo pending request already hai ya nahi
+  db.query(
+    `SELECT * FROM admin_delete_requests WHERE requester_id = ? AND status = 'Pending'`,
+    [requester_id],
+    (err, result) => {
+      if (result && result.length > 0)
+        return res.json({ success: false, message: "Request already pending" });
+      db.query(
+        `INSERT INTO admin_delete_requests (requester_id) VALUES (?)`,
+        [requester_id],
+        (err2) => {
+          if (err2) return res.status(500).json({ success: false });
+          res.json({ success: true, message: "Delete request sent to Super Admin" });
+        }
+      );
+    }
+  );
+});
+
+
+app.get("/admin/delete-requests", (req, res) => {
+  db.query(
+    `SELECT r.*, a.name, a.email, a.role 
+     FROM admin_delete_requests r
+     JOIN admins a ON r.requester_id = a.id
+     WHERE r.status = 'Pending'
+     ORDER BY r.created_at DESC`,
+    (err, result) => {
+      if (err) return res.status(500).json({ success: false });
+      res.json({ success: true, data: result });
+    }
+  );
+});
+
+
+app.put("/admin/delete-request/:id", (req, res) => {
+  const { status, requester_id } = req.body; // status: 'Approved' or 'Rejected'
+  db.query(
+    `UPDATE admin_delete_requests SET status = ? WHERE id = ?`,
+    [status, req.params.id],
+    (err) => {
+      if (err) return res.status(500).json({ success: false });
+      // Agar approved — account delete karo
+      if (status === "Approved") {
+        db.query(`DELETE FROM admins WHERE id = ?`, [requester_id], (err2) => {
+          if (err2) return res.status(500).json({ success: false });
+          res.json({ success: true, message: "Admin deleted after approval" });
+        });
+      } else {
+        res.json({ success: true, message: "Request rejected" });
+      }
+    }
+  );
+});
+if (!fs.existsSync("uploads/banners")) fs.mkdirSync("uploads/banners", { recursive: true });
+ 
+const bannerStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, "uploads/banners"),
+  filename: (req, file, cb) =>
+    cb(null, Date.now() + "-" + Math.round(Math.random() * 1e9) + path.extname(file.originalname)),
+});
+const uploadBanner = multer({ storage: bannerStorage });
+ 
+ 
+// ══════════════════════════════════════════════════════
+// C) ROUTES — inko apne "ADMIN ROUTES" section ke pass,
+//    ya jaha /rsvp jaisi routes hain, waha add kar do
+// ══════════════════════════════════════════════════════
+ 
+// ── ALUMNI: naya banner request submit karo ──
+app.post("/banner-request", uploadBanner.single("banner_image"), (req, res) => {
+  const {
+    full_name, email, mobile, organisation_name, banner_title,
+    banner_description, website_link, preferred_duration,
+    preferred_start_date, additional_notes,
+  } = req.body;
+ 
+  if (!full_name || !email || !mobile || !banner_title || !banner_description) {
+    return res.status(400).json({ success: false, message: "Required fields missing" });
+  }
+ 
+  const banner_image = req.file ? `/uploads/banners/${req.file.filename}` : null;
+ 
+  db.query(
+    `INSERT INTO banner_requests
+      (full_name, email, mobile, organisation_name, banner_title, banner_description,
+       website_link, preferred_duration, preferred_start_date, additional_notes, banner_image)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      full_name, email, mobile, organisation_name || null, banner_title, banner_description,
+      website_link || null, preferred_duration || null, preferred_start_date || null,
+      additional_notes || null, banner_image,
+    ],
+    (err, result) => {
+      if (err) return res.status(500).json({ success: false, message: "Database Error", error: err });
+ 
+      // Alumni ko notification (agar wo registered member hai)
+      db.query("SELECT id FROM alumni_members WHERE email = ?", [email], (e2, rows) => {
+        if (!e2 && rows.length > 0) {
+          sendNotification(
+            rows[0].id,
+            "📢 Banner Request Received",
+            "Your ad banner request has been sent to admin for review.",
+            "general"
+          );
+        }
+      });
+ 
+      res.json({ success: true, message: "Banner request submitted ✅", id: result.insertId });
+    }
+  );
+});
+ 
+// ── ALUMNI: apni request(s) ka status/payment dekhna ──
+app.get("/banner-request/mine/:email", (req, res) => {
+  db.query(
+    `SELECT * FROM banner_requests WHERE email = ? ORDER BY id DESC`,
+    [req.params.email],
+    (err, result) => {
+      if (err) return res.status(500).json({ success: false });
+      res.json({ success: true, data: result });
+    }
+  );
+});
+ 
+// ── PUBLIC / HOME PAGE: sirf approved banners ──
+// ── PUBLIC / HOME PAGE: sirf approved banners ──
+app.get("/banners/active", (req, res) => {
+  db.query(
+    `SELECT id, banner_title, banner_description, website_link, banner_image,
+            organisation_name, preferred_start_date, additional_notes
+           
+     FROM banner_requests
+     WHERE status = 'Approved'
+     ORDER BY id DESC`,
+    (err, result) => {
+      if (err) {
+        console.log("banners/active DB error:", err);
+        return res.status(500).json({ success: false });
+      }
+      res.json({ success: true, data: result });
+    }
+  );
+});
+// ── ADMIN: saare banner requests list karo ──
+app.get("/admin/banner-requests", (req, res) => {
+  db.query(`SELECT * FROM banner_requests ORDER BY id DESC`, (err, result) => {
+    if (err) return res.status(500).json({ success: false });
+    res.json({ success: true, data: result });
+  });
+});
+ 
+// ── ADMIN: approve karne se pehle payment maango ──
+app.put("/admin/banner-request/request-payment/:id", (req, res) => {
+  const { amount, payment_note } = req.body;
+  if (!amount || Number(amount) <= 0) {
+    return res.status(400).json({ success: false, message: "Valid amount is required" });
+  }
+ 
+  db.query(
+    `UPDATE banner_requests
+     SET status = 'Payment Requested', amount_requested = ?, payment_note = ?, payment_status = 'Pending'
+     WHERE id = ?`,
+    [amount, payment_note || null, req.params.id],
+    (err) => {
+      if (err) return res.status(500).json({ success: false });
+ 
+      db.query("SELECT email FROM banner_requests WHERE id = ?", [req.params.id], (e2, rows) => {
+        if (!e2 && rows.length > 0) {
+          db.query("SELECT id FROM alumni_members WHERE email = ?", [rows[0].email], (e3, urows) => {
+            if (!e3 && urows.length > 0) {
+              sendNotification(
+                urows[0].id,
+                "💳 Payment Required for Banner Approval",
+                `Please pay ₹${amount} to get your banner approved.${payment_note ? " Note: " + payment_note : ""}`,
+                "general"
+              );
+            }
+          });
+        }
+      });
+ 
+      res.json({ success: true, message: "Payment request sent to alumni ✅" });
+    }
+  );
+});
+ 
+// ── ADMIN: payment mil gaya, ab banner approve karo ──
+app.put("/admin/banner-request/approve/:id", (req, res) => {
+  db.query(
+    `UPDATE banner_requests SET status = 'Approved', payment_status = 'Paid' WHERE id = ?`,
+    [req.params.id],
+    (err) => {
+      if (err) return res.status(500).json({ success: false });
+ 
+      db.query("SELECT email FROM banner_requests WHERE id = ?", [req.params.id], (e2, rows) => {
+        if (!e2 && rows.length > 0) {
+          db.query("SELECT id FROM alumni_members WHERE email = ?", [rows[0].email], (e3, urows) => {
+            if (!e3 && urows.length > 0) {
+              sendNotification(
+                urows[0].id,
+                "✅ Banner Approved!",
+                "Your ad banner is now live on the Home page.",
+                "general"
+              );
+            }
+          });
+        }
+      });
+ 
+      res.json({ success: true, message: "Banner Approved ✅" });
+    }
+  );
+});
+ 
+// ── ADMIN: reject karo ──
+app.put("/admin/banner-request/reject/:id", (req, res) => {
+  const { admin_remarks } = req.body;
+  db.query(
+    `UPDATE banner_requests SET status = 'Rejected', admin_remarks = ? WHERE id = ?`,
+    [admin_remarks || null, req.params.id],
+    (err) => {
+      if (err) return res.status(500).json({ success: false });
+ 
+      db.query("SELECT email FROM banner_requests WHERE id = ?", [req.params.id], (e2, rows) => {
+        if (!e2 && rows.length > 0) {
+          db.query("SELECT id FROM alumni_members WHERE email = ?", [rows[0].email], (e3, urows) => {
+            if (!e3 && urows.length > 0) {
+              sendNotification(
+                urows[0].id,
+                "❌ Banner Request Rejected",
+                admin_remarks || "Your banner request was not approved by admin.",
+                "general"
+              );
+            }
+          });
+        }
+      });
+ 
+      res.json({ success: true, message: "Banner Rejected" });
+    }
+  );
+});
+ 
+// ── ADMIN: request delete karo ──
+app.delete("/admin/banner-request/:id", (req, res) => {
+  db.query(`DELETE FROM banner_requests WHERE id = ?`, [req.params.id], (err) => {
+    if (err) return res.status(500).json({ success: false });
+    res.json({ success: true });
+  });
+});
+ // ======================================================
+// DEMO PAYMENT ROUTE — server.js me ADD karo
+// (banner_backend_routes.js waali file ke baad, usi
+// banner_requests routes section me)
+// ======================================================
+//
+// Yeh ek DEMO/SIMULATED payment hai — koi real payment
+// gateway (Razorpay/Stripe) attach nahi hai. Jaise hi
+// alumni "Pay Now" dabata hai aur form submit karta hai,
+// hum seedha payment_status = 'Paid' aur status = 'Approved'
+// kar dete hain. Baad me real gateway lagana ho to isi
+// route ke andar verification add kar dena.
+// ======================================================
+
+app.put("/banner-request/demo-pay/:id", (req, res) => {
+  const { id } = req.params;
+
+  db.query("SELECT * FROM banner_requests WHERE id = ?", [id], (err, rows) => {
+    if (err) return res.status(500).json({ success: false, message: "Database Error" });
+    if (rows.length === 0) return res.status(404).json({ success: false, message: "Request not found" });
+
+    const reqRow = rows[0];
+    if (reqRow.status !== "Payment Requested") {
+      return res.status(400).json({ success: false, message: "No pending payment for this request" });
+    }
+
+    db.query(
+      `UPDATE banner_requests SET payment_status = 'Paid', status = 'Approved' WHERE id = ?`,
+      [id],
+      (err2) => {
+        if (err2) return res.status(500).json({ success: false, message: "Database Error" });
+
+        db.query("SELECT id FROM alumni_members WHERE email = ?", [reqRow.email], (e3, urows) => {
+          if (!e3 && urows.length > 0) {
+            sendNotification(
+              urows[0].id,
+              "✅ Payment Successful — Banner Approved!",
+              `Your payment of ₹${reqRow.amount_requested} was received. Your banner is now live on the Home page.`,
+              "general"
+            );
+          }
+        });
+
+        res.json({ success: true, message: "Payment successful, banner approved ✅" });
+      }
+    );
+  });
+});
+// ======================================================
+// BIRTHDAYS + ANNIVERSARIES — server.js me REPLACE karo
+// Purana /birthdays/today route hata ke ye laga do.
+// (Purane route me `await db.query` tha jo crash karega
+// kyunki db callback-style connection hai, promise wala nahi.)
+// ======================================================
+
+app.get("/birthdays/today", (req, res) => {
+  const birthdayQ = new Promise((resolve, reject) => {
+    db.query(
+      `SELECT id, full_name, profile_photo, dob, batch_year
+       FROM alumni_members
+       WHERE dob IS NOT NULL
+         AND DAY(dob) = DAY(CURDATE())
+         AND MONTH(dob) = MONTH(CURDATE())
+       ORDER BY full_name`,
+      (err, rows) => (err ? reject(err) : resolve(rows))
+    );
+  });
+
+  const anniversaryQ = new Promise((resolve, reject) => {
+    db.query(
+      `SELECT id, full_name, profile_photo, anniversary_date, spouse_name
+       FROM alumni_members
+       WHERE married = 'YES'
+         AND anniversary_date IS NOT NULL
+         AND DAY(anniversary_date) = DAY(CURDATE())
+         AND MONTH(anniversary_date) = MONTH(CURDATE())
+       ORDER BY full_name`,
+      (err, rows) => (err ? reject(err) : resolve(rows))
+    );
+  });
+
+  Promise.all([birthdayQ, anniversaryQ])
+    .then(([birthdays, anniversaries]) => {
+
+      const birthdayData = birthdays.map((b) => ({
+        id: b.id,
+        full_name: b.full_name,
+        profile_photo: b.profile_photo,
+        batch_year: b.batch_year,
+        dob: b.dob,
+      }));
+
+      const anniversaryData = anniversaries.map((a) => ({
+        id: a.id,
+        full_name: a.full_name,
+        profile_photo: a.profile_photo,
+        spouse_name: a.spouse_name,
+        anniversary_date: a.anniversary_date,
+      }));
+
+      res.json({
+        success: true,
+        birthdays: birthdayData,
+        anniversaries: anniversaryData,
+      });
+    })
+    .catch((err) => {
+      console.log(err);
+      res.status(500).json({
+        success: false,
+        message: "Server Error",
+      });
+    });
 });
 // =====================================
 // SERVER
